@@ -2,6 +2,7 @@ package com.facefusion.mobile
 
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
 
 /**
  * One owner at a time for the native pipeline.
@@ -64,6 +65,28 @@ object PipeGuard {
             sequence++
         }
         return got
+    }
+
+    /**
+     * Coroutine-friendly acquisition for UI callers.
+     *
+     * The Activity launches these operations on Dispatchers.Main. Calling the blocking
+     * acquire() there can freeze input dispatch for the full timeout (5 seconds in the
+     * swap path), which Android reports as an ANR. Poll with a short cancellable delay
+     * instead: the UI thread never blocks, while the API's socket-thread caller can keep
+     * using the synchronous acquire() above.
+     */
+    suspend fun acquireAsync(who: String, timeoutMs: Long = 0): Boolean {
+        val deadline = if (timeoutMs > 0) System.nanoTime() + timeoutMs * 1_000_000L else 0L
+        while (true) {
+            if (permit.tryAcquire()) {
+                holder = who
+                sequence++
+                return true
+            }
+            if (timeoutMs <= 0 || System.nanoTime() >= deadline) return false
+            delay(25)
+        }
     }
 
     fun release() {
