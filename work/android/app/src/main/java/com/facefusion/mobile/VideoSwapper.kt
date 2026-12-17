@@ -665,7 +665,7 @@ class VideoSwapper(
         }
         NativePipe.stageMillis().takeIf { it.isNotEmpty() }?.let(onLog)
         outputPath
-    }.also { result ->
+    }.also {
         // Release in reverse acquisition order. stop() is legal only after start(), and
         // every teardown call is isolated so one codec failure cannot prevent the others.
         if (muxerStarted) runCatching { ownedMuxer?.stop() }
@@ -678,7 +678,7 @@ class VideoSwapper(
         runCatching { ownedExtractor?.release() }
         // The normal path and failure path both clear the video-only tracker state.
         // JNI treats this as a no-op if the pipeline was already released.
-        NativePipe.setTrackPeriod(0)
+        runCatching { NativePipe.setTrackPeriod(0) }
     }
     }
 
