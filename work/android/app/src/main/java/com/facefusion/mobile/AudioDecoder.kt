@@ -49,8 +49,11 @@ object AudioDecoder {
      * failing. Throws only on a decoder that cannot be configured.
      */
     fun decode(path: String, trimStartUs: Long = 0L, trimEndUs: Long = Long.MAX_VALUE): Pcm? {
-        val extractor = MediaExtractor().apply { setDataSource(path) }
+        val extractor = MediaExtractor()
+        var ownedCodec: MediaCodec? = null
+        var codecStarted = false
         try {
+            extractor.setDataSource(path)
             var track = -1
             var format: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
@@ -68,8 +71,10 @@ object AudioDecoder {
 
             val mime = af.getString(MediaFormat.KEY_MIME)!!
             val codec = MediaCodec.createDecoderByType(mime)
+            ownedCodec = codec
             codec.configure(af, null, null, 0)
             codec.start()
+            codecStarted = true
 
             val out = ArrayList<ShortArray>()
             var totalShorts = 0
@@ -117,24 +122,25 @@ object AudioDecoder {
                         }
                     }
                     outIndex >= 0 -> {
-                        if (info.size > 0 && info.presentationTimeUs >= trimStartUs) {
-                            val buf = codec.getOutputBuffer(outIndex)!!
-                            buf.position(info.offset)
-                            buf.limit(info.offset + info.size)
-                            val chunk = toShorts(buf, info.size, pcmEncoding)
-                            out.add(chunk)
-                            totalShorts += chunk.size
+                        try {
+                            if (info.size > 0 && info.presentationTimeUs >= trimStartUs) {
+                                val buf = codec.getOutputBuffer(outIndex)!!
+                                buf.position(info.offset)
+                                buf.limit(info.offset + info.size)
+                                val chunk = toShorts(buf, info.size, pcmEncoding)
+                                out.add(chunk)
+                                totalShorts += chunk.size
+                            }
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                sawOutputEnd = true
+                            }
+                        } finally {
+                            // Always return the codec-owned output slot, including conversion errors.
+                            codec.releaseOutputBuffer(outIndex, false)
                         }
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                            sawOutputEnd = true
-                        }
-                        codec.releaseOutputBuffer(outIndex, false)
                     }
                 }
             }
-            codec.stop()
-            codec.release()
-
             val merged = ShortArray(totalShorts)
             var at = 0
             for (chunk in out) {
@@ -143,7 +149,9 @@ object AudioDecoder {
             }
             return Pcm(merged, sampleRate, channels)
         } finally {
-            extractor.release()
+            if (codecStarted) runCatching { ownedCodec?.stop() }
+            runCatching { ownedCodec?.release() }
+            runCatching { extractor.release() }
         }
     }
 
