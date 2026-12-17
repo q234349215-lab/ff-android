@@ -47,4 +47,7 @@ jobs:
 
       - name: Compile Kotlin
         working-directory: work/android
-        run: ./gradlew --no-daemon :app:compileDebugKotlin
+        # Kotlin compilation does not consume staged QNN headers, DSP skeletons,
+        # or runtime libraries. Those are local, ignored QAIRT artifacts; exclude
+        # only the staging prerequisite so this source-only CI check is reproducible.
+        run: ./gradlew --no-daemon -x :app:qnnStage :app:compileDebugKotlin
