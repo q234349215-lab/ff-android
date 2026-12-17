@@ -124,7 +124,13 @@ bool openNet(ncnn::Net& net, const Spec& sp, bool gpu, std::string& err) {
   (void)gpu;
 #endif
   net.opt.lightmode = true;
-  net.opt.num_threads = 4;
+  // Keep the OpenMP team deliberately small on Android. The field crash reports show
+  // libomp workers parked in __kmp_hyper_barrier_release immediately before bionic aborts
+  // on a destroyed pthread mutex; four workers also amplify ncnn's transient workspace
+  // during large 256x256 swapper loads. Two workers reduce both pressure sources while
+  // Vulkan remains the primary compute device for GPU-placed layers. Revisit only after
+  // the bundled OpenMP runtime is replaced or the device-side stress test proves safe.
+  net.opt.num_threads = 2;
   net.opt.use_packing_layout = true;
   net.opt.use_fp16_packed = true;
   net.opt.use_fp16_storage = true;
