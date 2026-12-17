@@ -328,7 +328,7 @@ Pipeline::Pipeline() = default;
 Pipeline::~Pipeline() {
   if (p_) {
     for (auto h : {p_->n.det, p_->n.fan, p_->n.fan685, p_->n.arc, p_->n.swap, p_->n.lip, p_->n.nsfw,
-                   p_->n.enh})
+                   p_->n.enh, p_->n.lpFeat, p_->n.lpMotion, p_->n.lpGen})
       if (h) ffnn::release(h);
   }
 }
