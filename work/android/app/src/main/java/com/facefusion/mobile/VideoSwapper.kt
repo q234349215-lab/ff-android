@@ -613,10 +613,10 @@ class VideoSwapper(
         }.onFailure { onLog("audio: writing the transcode failed " +
                             "(${it.javaClass.simpleName}), video kept") }
         else if (audioTrack >= 0 && muxAudio >= 0) runCatching {
-            val ae = MediaExtractor().apply {
-                setDataSource(voicePath ?: inputPath); selectTrack(audioTrack)
-            }
+            val ae = MediaExtractor()
             try {
+                ae.setDataSource(voicePath ?: inputPath)
+                ae.selectTrack(audioTrack)
                 if (copyStartUs > 0) ae.seekTo(copyStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 val buf = ByteBuffer.allocate(512 * 1024)
                 val ai = MediaCodec.BufferInfo()
