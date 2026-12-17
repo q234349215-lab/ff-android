@@ -397,13 +397,7 @@ bool Pipeline::init(const std::string& libDir, const std::string& skelDir,
   if (candidates.empty()) { err_ = "no tier: the HTP probe returned nothing"; return false; }
 
   auto dropNets = [&]() {
-    for (ffnn::Handle* h : {&p_->n.det, &p_->n.fan, &p_->n.fan685, &p_->n.arc, &p_->n.lip,
-                            &p_->n.swap, &p_->n.nsfw, &p_->n.enh, &p_->n.lpFeat,
-                            &p_->n.lpMotion, &p_->n.lpGen}) {
-      if (*h) ffnn::release(*h);
-      *h = nullptr;
-    }
-    p_->lpMlps = ffportrait::Mlps();
+    p_->releaseNets();
     nsfwQuantised_ = false;
   };
 
