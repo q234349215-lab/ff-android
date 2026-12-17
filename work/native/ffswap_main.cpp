@@ -179,6 +179,7 @@ int main(int argc, char** argv) {
     // the filesystem, so a wrong entry here fails on a user's phone and nowhere else.
     struct ChainCase { const char* what; ffqnn::DeviceInfo d; const char* want; };
     const ChainCase chains[] = {
+      {"SM8975       v85", {true, 0, 103, 85, 8, false, false}, "v73,v68"},
       {"8 Elite Gen 5 v81", {true, 0, 99, 81, 8, false, false}, "v81,v73,v68"},
       {"8 Gen 5   v81 / 97", {true, 0, 97, 81, 8, false, false}, "v81s97,v73,v68"},
       {"8 Elite       v79", {true, 0, 69, 79, 8, false, false}, "v79,v73,v68"},
@@ -201,6 +202,10 @@ int main(int argc, char** argv) {
       for (const std::string& t : ffqnn::tierChain(c.d)) {
         if (c.d.arch >= 81 && t == "v79") {
           printf("  FATAL: v79 is soc-pinned and must never appear in a v81 chain\n");
+          ++bad;
+        }
+        if (c.d.arch >= 85 && t == "v81") {
+          printf("  FATAL: V85 must not try an unvalidated V81 context\n");
           ++bad;
         }
         if (c.d.socModel == 97 && t == "v81") {
