@@ -755,16 +755,21 @@ class VideoSwapper(
                 } else if (oIx >= 0) {
                     // CODEC_CONFIG is the csd, which reaches the muxer through the output
                     // FORMAT above; writing it as a sample too would corrupt the track.
-                    if (info.size > 0 &&
-                        info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                        val ob = enc.getOutputBuffer(oIx)!!
-                        val arr = ByteArray(info.size)
-                        ob.position(info.offset)
-                        ob.get(arr)
-                        packets.add(AacPacket(arr, info.presentationTimeUs))
-                    }
                     val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                    enc.releaseOutputBuffer(oIx, false)
+                    try {
+                        // The codec owns this output slot until it is explicitly returned.
+                        // A buffer lookup/copy/allocation failure must not strand it.
+                        if (info.size > 0 &&
+                            info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            val ob = enc.getOutputBuffer(oIx)!!
+                            val arr = ByteArray(info.size)
+                            ob.position(info.offset)
+                            ob.get(arr)
+                            packets.add(AacPacket(arr, info.presentationTimeUs))
+                        }
+                    } finally {
+                        enc.releaseOutputBuffer(oIx, false)
+                    }
                     if (eos) break
                 }
             }
