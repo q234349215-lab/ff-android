@@ -166,11 +166,14 @@ class VideoSwapper(
         val rotation = when {
             vf.containsKey(MediaFormat.KEY_ROTATION) -> vf.getInteger(MediaFormat.KEY_ROTATION)
             else -> runCatching {
-                val r = MediaMetadataRetriever().apply { setDataSource(inputPath) }
-                val d = r.extractMetadata(
-                    MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                r.release()
-                d
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(inputPath)
+                    r.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                } finally {
+                    r.release()
+                }
             }.getOrDefault(0)
         }.let { ((it % 360) + 360) % 360 }
 
