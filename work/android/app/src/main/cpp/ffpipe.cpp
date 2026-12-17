@@ -321,21 +321,29 @@ struct Pipeline::Impl {
   // <0 means "not set by the caller": fall back to FFTRACK so the headless CLI keeps its
   // env switch and the app never depends on one.
   int trackPeriodOverride = -1;
+
+  // Handles are raw backend-owned resources, so Impl destruction alone cannot release
+  // them. Keep the cleanup idempotent and use it for both re-init and final teardown.
+  void releaseNets() {
+    for (ffnn::Handle* h : {&n.det, &n.fan, &n.fan685, &n.arc, &n.swap, &n.lip,
+                            &n.nsfw, &n.enh, &n.lpFeat, &n.lpMotion, &n.lpGen}) {
+      if (*h) ffnn::release(*h);
+      *h = nullptr;
+    }
+    lpMlps = ffportrait::Mlps();
+  }
 };
 
 Pipeline::Pipeline() = default;
 
 Pipeline::~Pipeline() {
-  if (p_) {
-    for (auto h : {p_->n.det, p_->n.fan, p_->n.fan685, p_->n.arc, p_->n.swap, p_->n.lip, p_->n.nsfw,
-                   p_->n.enh, p_->n.lpFeat, p_->n.lpMotion, p_->n.lpGen})
-      if (h) ffnn::release(h);
-  }
+  if (p_) p_->releaseNets();
 }
 
 bool Pipeline::init(const std::string& libDir, const std::string& skelDir,
                     const std::string& modelDir, const std::string& swapperName,
                     const Config& cfg) {
+  if (p_) p_->releaseNets();
   p_.reset(new Impl());
   p_->cfg = cfg;
 
