@@ -359,6 +359,10 @@ class LivePlayer {
                 // lands while the pump is parked still moves the picture.
                 val want = seekTargetMs
                 if (want >= 0 && !sawSeekApplied(want)) {
+                    // A seek breaks temporal continuity. Reset the native tracker on this
+                    // pump thread before decoding the new segment; never carry old geometry
+                    // into a different timestamp.
+                    NativePipe.setTrackPeriod(PREVIEW_TRACK_PERIOD)
                     extractor.seekTo(want * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     runCatching { decoder.flush() }
                     sawInputEOS = false
@@ -596,6 +600,8 @@ class LivePlayer {
     }.getOrDefault(0)
 
     private companion object {
+        // Native tracking is single-face only; multi-face/low-confidence frames fall back to detection.
+        const val PREVIEW_TRACK_PERIOD = 4
         const val TIMEOUT_US = 10_000L
         /**
          * How far behind the sound a frame may be and still be worth swapping.

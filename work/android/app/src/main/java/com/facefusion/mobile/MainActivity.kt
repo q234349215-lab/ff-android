@@ -4127,7 +4127,7 @@ class MainActivity : ComponentActivity() {
                 val libDir = applicationInfo.nativeLibraryDir
                 if (!NativePipe.init(libDir, libDir, models.absolutePath, opts))
                     return@withContext "init: ${NativePipe.lastError()}"
-                NativePipe.setTrackPeriod(opts.trackPeriod)
+                NativePipe.setTrackPeriod(4)
                 // EVERY source is registered, in list order, so the native slots stay
                 // aligned with the chips. The first version registered only the ACTIVE
                 // one, which made `setActiveSource(i)` point at the wrong slot -- or at
