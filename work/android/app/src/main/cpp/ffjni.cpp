@@ -152,6 +152,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_facefusion_mobile_NativePipe_lastError(JNIEnv* env, jclass) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   return env->NewStringUTF(g_err.c_str());
 }
 
@@ -275,12 +276,14 @@ Java_com_facefusion_mobile_NativePipe_faceEditorError(JNIEnv* env, jclass) {
 // produced it, which is the only reason it is a global here rather than read off g_pipe.
 JNIEXPORT jstring JNICALL
 Java_com_facefusion_mobile_NativePipe_rejectedTier(JNIEnv* env, jclass) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   return env->NewStringUTF(g_rejectedTier.c_str());
 }
 
 // Why that tier was refused, or "". The same lifetime as g_rejectedTier.
 JNIEXPORT jstring JNICALL
 Java_com_facefusion_mobile_NativePipe_rejectedReason(JNIEnv* env, jclass) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   return env->NewStringUTF(g_rejectedWhy.c_str());
 }
 
@@ -307,6 +310,7 @@ JNIEXPORT void JNICALL
 Java_com_facefusion_mobile_NativePipe_requestFaceAssignment(JNIEnv*, jclass,
                                                             jfloat x, jfloat y, jint source,
                                                             jboolean keepOriginal) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   g_assignReq.x = (float)x; g_assignReq.y = (float)y; g_assignReq.source = (int)source;
   g_assignReq.keepOriginal = keepOriginal == JNI_TRUE;
   g_assignReq.pending = true;    // LAST: the consumer reads a fully-written request only
@@ -383,6 +387,7 @@ Java_com_facefusion_mobile_NativePipe_restoreFaceAssignment(JNIEnv* env, jclass,
 // well past any wall-clock timeout, so Kotlin never guesses between those two).
 JNIEXPORT jfloatArray JNICALL
 Java_com_facefusion_mobile_NativePipe_takeAssignmentResult(JNIEnv* env, jclass) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   if (!g_assignResult.consumed) return env->NewFloatArray(0);
   g_assignResult.consumed = false;
   if (!g_assignResult.have) {
@@ -440,6 +445,7 @@ Java_com_facefusion_mobile_NativePipe_clearFaceSourceAssignments(JNIEnv*, jclass
 // at most three short tokens long. Applied to every subsequent init; "" clears it.
 JNIEXPORT void JNICALL
 Java_com_facefusion_mobile_NativePipe_setSkipTiers(JNIEnv* env, jclass, jstring jTiers) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   g_skipTiers.clear();
   std::string s = jstr(env, jTiers);
   size_t start = 0;
@@ -719,6 +725,7 @@ Java_com_facefusion_mobile_NativePipe_hasEnhancer(JNIEnv*, jclass) {
 JNIEXPORT jstring JNICALL
 Java_com_facefusion_mobile_NativePipe_probeTier(JNIEnv* env, jclass, jstring jLib,
                                                 jstring jSkel) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   std::string lib = jstr(env, jLib);
   if (!ffqnn::init(lib + "/libQnnHtp.so", lib + "/libQnnSystem.so", jstr(env, jSkel))) {
     g_err = ffqnn::lastError();
@@ -739,6 +746,7 @@ Java_com_facefusion_mobile_NativePipe_probeTier(JNIEnv* env, jclass, jstring jLi
 JNIEXPORT jstring JNICALL
 Java_com_facefusion_mobile_NativePipe_probeTierChain(JNIEnv* env, jclass, jstring jLib,
                                                      jstring jSkel) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   std::string lib = jstr(env, jLib);
   // Ask the SEAM first, because on a non-Qualcomm part the answer is not an arch tier at
   // all -- it is "ncnn", one variant, and the downloader must fetch a completely different
@@ -780,6 +788,7 @@ Java_com_facefusion_mobile_NativePipe_probeTierChain(JNIEnv* env, jclass, jstrin
 JNIEXPORT jstring JNICALL
 Java_com_facefusion_mobile_NativePipe_probeFp16(JNIEnv* env, jclass, jstring jLib,
                                                 jstring jSkel, jstring jCanaryDir) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   std::string lib = jstr(env, jLib);
   if (!ffqnn::init(lib + "/libQnnHtp.so", lib + "/libQnnSystem.so", jstr(env, jSkel))) {
     g_err = ffqnn::lastError();
@@ -803,6 +812,7 @@ Java_com_facefusion_mobile_NativePipe_probeFp16(JNIEnv* env, jclass, jstring jLi
 JNIEXPORT jstring JNICALL
 Java_com_facefusion_mobile_NativePipe_probeDeviceInfo(JNIEnv* env, jclass, jstring jLib,
                                                        jstring jSkel) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   std::string lib = jstr(env, jLib);
   // The RUNTIME first, and OUTSIDE the ok=0 early returns below. `ok` describes the HTP
   // probe, and on a part with no Hexagon that probe is *supposed* to fail -- reporting only
@@ -924,6 +934,7 @@ Java_com_facefusion_mobile_NativePipe_runtimeNote(JNIEnv* env, jclass) {
 JNIEXPORT jstring JNICALL
 Java_com_facefusion_mobile_NativePipe_probeBackend(JNIEnv* env, jclass, jstring jLib,
                                                    jstring jSkel) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   std::string lib = jstr(env, jLib);
   ffnn::InitSpec spec;
   spec.libDir = lib;
@@ -1206,6 +1217,7 @@ Java_com_facefusion_mobile_NativePipe_argbToBgr(JNIEnv* env, jclass, jintArray j
 JNIEXPORT jbyteArray JNICALL
 Java_com_facefusion_mobile_NativePipe_resizeBgr(JNIEnv* env, jclass, jbyteArray jBgr,
                                                 jint w, jint h, jint dw, jint dh) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   if (w <= 0 || h <= 0 || dw <= 0 || dh <= 0) { g_err = "resizeBgr: bad size"; return nullptr; }
   ffcv::Image src(w, h, 3);
   if ((size_t)env->GetArrayLength(jBgr) != src.data.size()) {
@@ -1223,6 +1235,7 @@ Java_com_facefusion_mobile_NativePipe_resizeBgr(JNIEnv* env, jclass, jbyteArray 
 JNIEXPORT jbyteArray JNICALL
 Java_com_facefusion_mobile_NativePipe_rotateBgr(JNIEnv* env, jclass, jbyteArray jBgr,
                                                 jint w, jint h, jint degrees) {
+  std::lock_guard<std::recursive_mutex> pipeLock(g_pipeMu);
   const jsize n = (jsize)w * h * 3;
   if (env->GetArrayLength(jBgr) != n) {
     g_err = "rotateBgr: buffer is not w*h*3 bytes";
