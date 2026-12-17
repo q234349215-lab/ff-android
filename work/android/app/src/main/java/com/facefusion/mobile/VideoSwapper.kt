@@ -504,8 +504,13 @@ class VideoSwapper(
                         // Upright FIRST: everything after this -- detection, the swap, the
                         // preview, the encoder -- works on the frame the viewer will see.
                         val yuvStart = System.nanoTime()
-                        val decoded = imageToBgr(image, width, height)
-                        image.close()
+                        val decoded = try {
+                            imageToBgr(image, width, height)
+                        } finally {
+                            // Image owns codec-backed planes. Close it even when conversion
+                            // throws, otherwise a failed frame can retain decoder buffers.
+                            image.close()
+                        }
                         yuvToBgrNs += System.nanoTime() - yuvStart
                         val transformStart = System.nanoTime()
                         val upright = if (rotation == 0) decoded
