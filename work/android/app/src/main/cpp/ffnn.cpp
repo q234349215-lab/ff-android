@@ -10,6 +10,12 @@
 
 #include "ffqnn.h"
 
+#ifndef FFNN_NO_QNN
+#define FFNN_QNN_ENABLED 1
+#else
+#define FFNN_QNN_ENABLED 0
+#endif
+
 namespace ffnn {
 
 // Implemented in ffnn_qnn.cpp.
@@ -74,7 +80,9 @@ bool init(Backend b, const InitSpec& spec) {
       if (std::strcmp(forced, "ncnn") == 0) return init(Backend::Ncnn, spec);
       if (std::strcmp(forced, "qnn") == 0) return init(Backend::Qnn, spec);
     }
+#if FFNN_QNN_ENABLED
     if (init(Backend::Qnn, spec)) return true;
+#endif
     return init(Backend::Ncnn, spec);
   }
   g_active = b;

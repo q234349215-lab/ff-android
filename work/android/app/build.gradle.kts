@@ -65,6 +65,7 @@ val hasNcnn = File(ncnnDir, "lib/libncnn.a").exists()
 // made every build shell out to a script it did not need, on a machine where Gradle cannot
 // find `bash` at all.  The error was "A problem occurred starting process 'command
 // 'bash''", which says nothing about staging.
+val withQnn = providers.gradleProperty("ffQnn").orNull != "false"
 val qnnStageScript = rootProject.file("stage_qnn.sh")
 val qnnTiers = (System.getenv("QNN_HTP_TIERS") ?: "68 69 73 75 79 81")
     .trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -110,8 +111,10 @@ val qnnStage by tasks.registering {
     }
 }
 
-tasks.named("preBuild") {
-    dependsOn(qnnStage)
+if (withQnn) {
+    tasks.named("preBuild") {
+        dependsOn(qnnStage)
+    }
 }
 
 // Optional matching native binaries for Kotlin/UI-only builds without the Qualcomm SDK.
@@ -494,7 +497,10 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         if (prebuiltNativeDir == null) externalNativeBuild {
             cmake {
-                arguments += listOf("-DANDROID_STL=c++_shared")
+                arguments += listOf(
+                    "-DANDROID_STL=c++_shared",
+                    "-DFF_QNN=" + if (withQnn) "ON" else "OFF",
+                )
                 if (hasNcnn) {
                     // invariantSeparatorsPath, not absolutePath: CMake reads a Windows
                     // backslash as an escape, so the path arrives mangled and then simply
