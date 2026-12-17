@@ -434,6 +434,18 @@ class VideoSwapper(
         // The last output slot already written, for rate conversion. -1 so slot 0 is free.
         var lastSlot = -1L
 
+        // Per-run wall time, separated from the native model-stage counters. These values
+        // include codec waits and Kotlin/JNI image handling, so a slow run can be attributed
+        // instead of blaming the swapper for time spent converting or encoding frames.
+        var decodeInputNs = 0L
+        var decodeOutputNs = 0L
+        var yuvToBgrNs = 0L
+        var orientResizeNs = 0L
+        var nativeFrameNs = 0L
+        var previewNs = 0L
+        var encoderInputNs = 0L
+        var encoderDrainNs = 0L
+
         while (!sawDecodeEOS) {
             // Checked before the work, not after, so pressing Cancel stops the next frame
             // rather than finishing it first.
@@ -456,7 +468,9 @@ class VideoSwapper(
                 break
             }
             if (!sawInputEOS) {
+                val inputWaitStart = System.nanoTime()
                 val inIx = decoder.dequeueInputBuffer(10_000)
+                decodeInputNs += System.nanoTime() - inputWaitStart
                 if (inIx >= 0) {
                     val n = extractor.readSampleData(decoder.getInputBuffer(inIx)!!, 0)
                     val pts = extractor.sampleTime
@@ -469,7 +483,9 @@ class VideoSwapper(
                     }
                 }
             }
+            val outputWaitStart = System.nanoTime()
             val outIx = decoder.dequeueOutputBuffer(info, 10_000)
+            decodeOutputNs += System.nanoTime() - outputWaitStart
             if (outIx >= 0) {
                 val pts = info.presentationTimeUs
                 // frames between the sync point and the trim mark are decoded but dropped
@@ -487,8 +503,11 @@ class VideoSwapper(
                     if (image != null) {
                         // Upright FIRST: everything after this -- detection, the swap, the
                         // preview, the encoder -- works on the frame the viewer will see.
+                        val yuvStart = System.nanoTime()
                         val decoded = imageToBgr(image, width, height)
                         image.close()
+                        yuvToBgrNs += System.nanoTime() - yuvStart
+                        val transformStart = System.nanoTime()
                         val upright = if (rotation == 0) decoded
                                       else NativePipe.rotateBgr(decoded, width, height, rotation)
                         // Downscale BEFORE anything looks at the frame, so the detector,
@@ -498,14 +517,21 @@ class VideoSwapper(
                                   else NativePipe.resizeBgr(upright, uprightW, uprightH,
                                                             outW, outH)
                                       ?: error("resize to ${outW}x$outH failed")
+                        orientResizeNs += System.nanoTime() - transformStart
                         // `swapped` is the OUTPUT frame index: it counts frames written,
                         // so it already accounts for the ones decimation dropped.
+                        val nativeStart = System.nanoTime()
                         val faces = NativePipe.processFrameAt(bgr, outW, outH,
                                                               if (syncing) swapped else -1)
+                        nativeFrameNs += System.nanoTime() - nativeStart
                         if (faces < 0) error("native: ${NativePipe.lastError()}")
+                        val previewStart = System.nanoTime()
                         onFrame(bgr, outW, outH)
+                        previewNs += System.nanoTime() - previewStart
+                        val encodeStart = System.nanoTime()
                         feedEncoder(encoder, cropBgr(bgr, outW, outH, encW, encH),
                                     encW, encH, pts - trimStartUs)
+                        encoderInputNs += System.nanoTime() - encodeStart
                         swapped++
                         onProgress(swapped, expected)
                     }
@@ -514,7 +540,9 @@ class VideoSwapper(
                 decoder.releaseOutputBuffer(outIx, false)
                 if (eos) { sawDecodeEOS = true; signalEncoderEOS(encoder) }
             }
+            val drainStart = System.nanoTime()
             muxing = drainEncoder(encoder, muxer, muxing, addTracks = addTracks)
+            encoderDrainNs += System.nanoTime() - drainStart
         }
         var flushed = false
         while (!flushed) {
@@ -599,10 +627,19 @@ class VideoSwapper(
         // The headline number, spelled out rather than left to be divided out of the stage
         // list: this is what a report says when someone is asked how fast it ran.
         val elapsedMs = System.currentTimeMillis() - runStartMs
-        if (swapped > 0 && elapsedMs > 0)
+        if (swapped > 0 && elapsedMs > 0) {
             onLog("%.1f fps  (%.1f ms/frame, %d frames in %.1fs)"
                 .format(swapped * 1000.0 / elapsedMs, elapsedMs.toDouble() / swapped,
                         swapped, elapsedMs / 1000.0))
+            fun perFrame(ns: Long) = ns / 1_000_000.0 / swapped
+            onLog("video stages ms/frame: decode-in %.1f, decode-out %.1f, YUV->BGR %.1f, " +
+                  "rotate/resize %.1f, native-pipeline %.1f, preview %.1f, " +
+                  "encoder-input %.1f, encoder-drain %.1f"
+                .format(perFrame(decodeInputNs), perFrame(decodeOutputNs),
+                        perFrame(yuvToBgrNs), perFrame(orientResizeNs),
+                        perFrame(nativeFrameNs), perFrame(previewNs),
+                        perFrame(encoderInputNs), perFrame(encoderDrainNs)))
+        }
         NativePipe.stageMillis().takeIf { it.isNotEmpty() }?.let(onLog)
         outputPath
     }.onFailure {
