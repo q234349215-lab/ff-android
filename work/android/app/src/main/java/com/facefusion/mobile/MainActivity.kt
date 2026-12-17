@@ -2966,7 +2966,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             // The API server may be mid-request. Wait briefly rather than bounce: a preview
             // that quietly does not appear is the bug this whole pass has been about.
-            if (!PipeGuard.acquire("preview", 4000)) {
+            if (!PipeGuard.acquireAsync("preview", 4000)) {
                 previewNote = pipeBusyMessage()
                 return@launch
             }
@@ -4103,7 +4103,7 @@ class MainActivity : ComponentActivity() {
         // Read at bind time by the engine, so it must be set before start() and not after.
         live.frontCamera = liveFrontCamera
         lifecycleScope.launch {
-            if (!PipeGuard.acquire("live", 5000)) {
+            if (!PipeGuard.acquireAsync("live", 5000)) {
                 liveNote = pipeBusyMessage(); return@launch
             }
             // The preview holds a warm pipeline configured for the Swap screen. Live needs
@@ -4330,7 +4330,7 @@ class MainActivity : ComponentActivity() {
         if (sources.isEmpty()) return
         val tgt = targetFile ?: return
         lifecycleScope.launch {
-            if (!PipeGuard.acquire("player", 5000)) {
+            if (!PipeGuard.acquireAsync("player", 5000)) {
                 status = pipeBusyMessage(); return@launch
             }
             // The preview holds a warm pipeline configured for the Swap screen. The player
@@ -4450,7 +4450,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             // The run owns the pipeline for its whole length, minutes on a long clip. The
             // API server gets 503 for the duration, which is the honest answer.
-            if (!PipeGuard.acquire("swap", 5000)) {
+            if (!PipeGuard.acquireAsync("swap", 5000)) {
                 status = pipeBusyMessage()
                 busy = false
                 return@launch
@@ -4648,7 +4648,7 @@ class MainActivity : ComponentActivity() {
         preview = null; framesDone = 0; framesTotal = 0; elapsedS = 0.0
 
         lifecycleScope.launch {
-            if (!PipeGuard.acquire("swap", 5000)) {
+            if (!PipeGuard.acquireAsync("swap", 5000)) {
                 status = pipeBusyMessage(); busy = false; return@launch
             }
             val result = withContext(Dispatchers.Default) {
@@ -4806,7 +4806,7 @@ class MainActivity : ComponentActivity() {
         BatchService.start(this)
 
         lifecycleScope.launch {
-            if (!PipeGuard.acquire("batch", 5000)) {
+            if (!PipeGuard.acquireAsync("batch", 5000)) {
                 status = pipeBusyMessage(); busy = false
                 BatchStatus.end(); BatchService.stop(this@MainActivity)
                 return@launch
