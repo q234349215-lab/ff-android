@@ -713,9 +713,11 @@ class VideoSwapper(
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
         }
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        var encStarted = false
         try {
             enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             enc.start()
+            encStarted = true
 
             val packets = ArrayList<AacPacket>()
             var outFormat: MediaFormat? = null
@@ -778,8 +780,10 @@ class VideoSwapper(
         } catch (t: Throwable) {
             return null
         } finally {
-            runCatching { enc.stop() }
-            enc.release()
+            if (encStarted) runCatching { enc.stop() }
+            // A failed stop must not prevent release; release itself must not mask the
+            // best-effort null result returned by this optional audio fallback.
+            runCatching { enc.release() }
         }
     }
 
