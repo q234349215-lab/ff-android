@@ -4455,7 +4455,8 @@ class MainActivity : ComponentActivity() {
                 busy = false
                 return@launch
             }
-            val result = withContext(Dispatchers.Default) {
+            try {
+                val result = withContext(Dispatchers.Default) {
                 runCatching {
                     val models = modelDir()
                     val missing = listOf("yoloface", "fan2d", "arcface", opts.swapper)
@@ -4620,9 +4621,11 @@ class MainActivity : ComponentActivity() {
                     appendLog(it.stackTraceToString().take(700))
                 }
             }
-            NativePipe.release()
-            PipeGuard.release()
-            busy = false
+            } finally {
+                NativePipe.release()
+                PipeGuard.release()
+                busy = false
+            }
         }
     }
 
@@ -4651,7 +4654,8 @@ class MainActivity : ComponentActivity() {
             if (!PipeGuard.acquireAsync("swap", 5000)) {
                 status = pipeBusyMessage(); busy = false; return@launch
             }
-            val result = withContext(Dispatchers.Default) {
+            try {
+                val result = withContext(Dispatchers.Default) {
                 runCatching {
                     val models = modelDir()
                     if (!ModelPaths.present(models, tier, ModelPaths.LIVEPORTRAIT) && animate)
@@ -4743,9 +4747,11 @@ class MainActivity : ComponentActivity() {
                     appendLog(it.stackTraceToString().take(700))
                 }
             }
-            NativePipe.release()
-            PipeGuard.release()
-            busy = false
+            } finally {
+                NativePipe.release()
+                PipeGuard.release()
+                busy = false
+            }
         }
     }
 
