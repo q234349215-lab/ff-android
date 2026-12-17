@@ -487,7 +487,8 @@ class VideoSwapper(
             val outIx = decoder.dequeueOutputBuffer(info, 10_000)
             decodeOutputNs += System.nanoTime() - outputWaitStart
             if (outIx >= 0) {
-                val pts = info.presentationTimeUs
+                try {
+                    val pts = info.presentationTimeUs
                 // frames between the sync point and the trim mark are decoded but dropped
                 var inRange = info.size > 0 && pts >= trimStartUs && pts <= trimEndUs
                 // Rate conversion, as decimation: which output slot would this frame fill?
@@ -542,8 +543,12 @@ class VideoSwapper(
                     }
                 }
                 val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                decoder.releaseOutputBuffer(outIx, false)
-                if (eos) { sawDecodeEOS = true; signalEncoderEOS(encoder) }
+                    if (eos) { sawDecodeEOS = true; signalEncoderEOS(encoder) }
+                } finally {
+                    // A frame-processing exception must not leave this codec output slot
+                    // dequeued; otherwise the decoder can stall on a later run.
+                    decoder.releaseOutputBuffer(outIx, false)
+                }
             }
             val drainStart = System.nanoTime()
             muxing = drainEncoder(encoder, muxer, muxing, addTracks = addTracks)
