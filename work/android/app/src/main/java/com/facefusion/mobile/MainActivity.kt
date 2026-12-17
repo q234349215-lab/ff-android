@@ -4106,6 +4106,8 @@ class MainActivity : ComponentActivity() {
             if (!PipeGuard.acquireAsync("live", 5000)) {
                 liveNote = pipeBusyMessage(); return@launch
             }
+            var liveOwnsGuard = false
+            try {
             // The preview holds a warm pipeline configured for the Swap screen. Live needs
             // its own configuration, so the preview's is dropped rather than mutated --
             // sharing it would leave the Swap screen warm for options Live had changed.
@@ -4166,7 +4168,7 @@ class MainActivity : ComponentActivity() {
             }
             if (startError != null) {
                 liveNote = startError
-                NativePipe.release(); PipeGuard.release(); return@launch
+                return@launch
             }
             liveRunning = true
             live.mirrorRecording = liveMirror
@@ -4266,6 +4268,14 @@ class MainActivity : ComponentActivity() {
                 val sel = NativePipe.takeSelectionBox()
                 liveSelectionBox = if (sel.size >= 5) sel else null
             }
+            liveOwnsGuard = true
+            } finally {
+                if (!liveOwnsGuard) {
+                    liveRunning = false
+                    NativePipe.release()
+                    PipeGuard.release()
+                }
+            }
         }
     }
 
@@ -4333,6 +4343,8 @@ class MainActivity : ComponentActivity() {
             if (!PipeGuard.acquireAsync("player", 5000)) {
                 status = pipeBusyMessage(); return@launch
             }
+            var playerOwnsGuard = false
+            try {
             // The preview holds a warm pipeline configured for the Swap screen. The player
             // needs its own, so the preview's is dropped rather than shared -- sharing it
             // would leave the Swap screen warm for a pipeline the player had replaced.
@@ -4379,9 +4391,6 @@ class MainActivity : ComponentActivity() {
                 null
             }
             if (err != null) {
-                // The pipeline goes back before the overlay does, so a failed start cannot
-                // leave the guard held by a player that is not running.
-                NativePipe.release(); PipeGuard.release()
                 playerOpen = false
                 status = getString(R.string.status_failed, err)
                 return@launch
@@ -4404,6 +4413,17 @@ class MainActivity : ComponentActivity() {
             playerDuration = player.durationMs
             player.play()
             playerPlaying = true
+            playerOwnsGuard = true
+            } finally {
+                if (!playerOwnsGuard) {
+                    playerOpen = false
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) {
+                        player.stop()
+                    }
+                    NativePipe.release()
+                    PipeGuard.release()
+                }
+            }
         }
     }
 
