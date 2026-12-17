@@ -4417,8 +4417,10 @@ class MainActivity : ComponentActivity() {
             } finally {
                 if (!playerOwnsGuard) {
                     playerOpen = false
-                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) {
-                        player.stop()
+                    runCatching {
+                        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) {
+                            player.stop()
+                        }
                     }
                     NativePipe.release()
                     PipeGuard.release()
