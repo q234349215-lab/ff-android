@@ -605,6 +605,11 @@ class VideoSwapper(
                         swapped, elapsedMs / 1000.0))
         NativePipe.stageMillis().takeIf { it.isNotEmpty() }?.let(onLog)
         outputPath
+    }.onFailure {
+        // The normal path clears this after codec teardown. An exception anywhere after
+        // arming the tracker must do the same, or the next preview can inherit video-only
+        // tracking geometry. JNI treats this as a no-op if the pipeline was already released.
+        NativePipe.setTrackPeriod(0)
     }
 
     /** One encoded AAC frame, held until the muxer has a track to take it. */
