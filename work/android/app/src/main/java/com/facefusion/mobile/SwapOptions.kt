@@ -109,8 +109,12 @@ data class SwapOptions(
      *
      * ⚠ Applies to video runs ONLY. The preview shares `Pipeline::analyse`, where
      * consecutive calls are unrelated frames the user seeked to.
+     *
+     * Four is the default: the tracker only remains active for one confident face. Zero
+     * or multiple faces, or weak landmarks, immediately restore full detection. Alignment
+     * still runs on every frame; only the full-frame detector is skipped between checks.
      */
-    val trackPeriod: Int = 0,
+    val trackPeriod: Int = 4,
 
     /**
      * `--face-enhancer`, gpen_bfr_256. Off by default.
@@ -323,7 +327,9 @@ data class SwapOptions(
                 largestOnly = p.getBoolean(K_LARGEST, d.largestOnly),
                 referenceDistance = p.getFloat(K_REF_DISTANCE, d.referenceDistance),
                 batchAutoSave = p.getBoolean(K_BATCH_AUTOSAVE, d.batchAutoSave),
-                trackPeriod = p.getInt(K_TRACK, d.trackPeriod),
+                // Older releases persisted 0 as the default; migrate that legacy
+                // default to the guarded four-frame video tracker.
+                trackPeriod = p.getInt(K_TRACK, d.trackPeriod).let { if (it == 0) 4 else it },
                 faceEnhance = p.getBoolean(K_ENHANCE, d.faceEnhance),
                 enhanceBlend = p.getFloat(K_ENHANCE_BLEND, d.enhanceBlend),
                 lipSync = p.getBoolean(K_LIP_SYNC, d.lipSync),
