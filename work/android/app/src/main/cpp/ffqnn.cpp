@@ -761,6 +761,13 @@ std::vector<std::string> tierChain(const DeviceInfo& d) {
   // them regardless of how new its arch is. Only the v68 build asks for 2.
   if (d.vtcmMb < 8) return {"v68"};
 
+  // V85 (SM8975 / SoC model 103) is known to be a distinct HTP generation, but this
+  // repository has no V85 context binaries yet. Never guess that a V81 context is compatible:
+  // use the established forward-compatible V73 context until V85 graphs are converted with
+  // a V85-capable QAIRT and verified on-device. This deliberately favours a working NPU path
+  // over attempting an unvalidated context and falling back only after a DSP failure.
+  if (d.arch >= 85) return {"v73", "v68"};
+
   // v81 and up (8 Elite Gen 5; the S26 Ultra) get their own build.  Before this entry they
   // fell all the way to v73: the v79 context is soc-pinned (below), so `arch >= 79` did not
   // match and `arch >= 73` did -- correct, and forward-compatible, but it ran a
