@@ -2970,6 +2970,7 @@ class MainActivity : ComponentActivity() {
                 previewNote = pipeBusyMessage()
                 return@launch
             }
+            try {
             // Someone else has had the pipeline since this screen last used it, so the warm
             // flag describes their source, not ours.
             if (!PipeGuard.uninterrupted(lastPipeSeq)) {
@@ -3001,7 +3002,6 @@ class MainActivity : ComponentActivity() {
                                     else (voiceTrimEndMs * 1000).toLong(),
                                     previewFps.toDouble())
             }
-            try {
                 val frame = originalFrame ?: previews.frameAt(previewAtMs)?.also {
                     originalFrame = it
                 } ?: run {
