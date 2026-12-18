@@ -264,8 +264,10 @@ class VideoSwapper(
                 runCatching { vcaps.areSizeAndRateSupported(w, h, fps.toDouble()) }
                     .getOrDefault(false)
         }
-        val wanted = if (outputMaxShortEdge in 1 until shortEdge) outputMaxShortEdge
-                     else shortEdge
+        // Default final output is at most 1080p (short edge 1080); an explicit
+        // user cap may request a smaller or larger output.
+        val wanted = if (outputMaxShortEdge > 0) minOf(outputMaxShortEdge, shortEdge)
+                     else minOf(shortEdge, 1080)
         // One alignment step per try, so every iteration actually moves the aligned size.
         val sizeStep = maxOf(vcaps.widthAlignment, vcaps.heightAlignment, 2)
         var shortOut = wanted
