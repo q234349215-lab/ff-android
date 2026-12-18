@@ -574,7 +574,6 @@ class VideoSwapper(
                         feedEncoder(encoder, cropBgr(outputBgr, outW, outH, encW, encH),
                                     encW, encH, pts - trimStartUs)
                         encoderInputNs += System.nanoTime() - encodeStart
-                        encoderInputNs += System.nanoTime() - encodeStart
                         swapped++
                         onProgress(swapped, expected)
                     }
