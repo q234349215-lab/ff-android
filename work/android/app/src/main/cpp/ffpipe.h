@@ -529,6 +529,8 @@ class Pipeline {
   const std::string& error() const { return err_; }
   // Cumulative per-stage milliseconds, for the CLI's report.
   double msDetect = 0, msLandmark = 0, msRecognise = 0, msSwap = 0, msGeom = 0;
+  // Optical-flow diagnostics: attempted LK frames and successful/fallback tracks.
+  int trackFlowAttempt = 0, trackFlowOk = 0, trackFlowFail = 0;
   // Separate from msSwap on purpose: the enhancer is the one stage a user can turn
   // off, so its cost has to be attributable rather than folded into the swapper's.
   double msEnhance = 0;
