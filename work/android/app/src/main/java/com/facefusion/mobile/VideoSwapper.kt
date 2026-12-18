@@ -217,8 +217,8 @@ class VideoSwapper(
                     .videoCapabilities
             } finally { it.release() }
         }
-        // The frame at a given short edge, aspect preserved. This is the size the whole
-        // pipeline works at -- decode, detect, swap, paste -- so it is only ever even.
+        // Output dimensions preserve the requested/source resolution. Processing is
+        // independently capped below so the NPU sees fewer pixels before final upscaling.
         fun outAt(s: Int): Pair<Int, Int> =
             if (s >= shortEdge) uprightW to uprightH
             else ((uprightW.toLong() * s / shortEdge).toInt() and 1.inv()) to
@@ -259,6 +259,10 @@ class VideoSwapper(
                   "${vcaps.supportedHeights}")
         val capped = shortOut < shortEdge
         val (outW, outH) = outAt(shortOut)
+        // Hard cap model input at 720 pixels on the short edge. Keep output dimensions
+        // separate: the processed result is enlarged before AVC encoding.
+        val processShort = minOf(shortOut, 720)
+        val (processW, processH) = outAt(processShort)
         val (encW, encH) = encAt(outW to outH)
         if (shortOut < wanted) {
             val (wantW, wantH) = outAt(wanted)
@@ -266,6 +270,8 @@ class VideoSwapper(
         } else if (capped) {
             onLog("output capped to ${outW}x$outH from ${uprightW}x$uprightH")
         }
+        if (processShort < shortOut)
+            onLog("processing at ${processW}x$processH, encoding at ${outW}x$outH")
         if (encW != outW || encH != outH)
             onLog("encoder wants multiples of ${vcaps.widthAlignment}x" +
                   "${vcaps.heightAlignment}: cropping ${outW}x$outH to ${encW}x$encH")
@@ -277,8 +283,9 @@ class VideoSwapper(
         if (trackPeriod > 0)
             onLog("fast video: re-detecting every $trackPeriod frames")
         onLog("${width}x$height @ ${inFps}fps" +
-              (if (rotation != 0) " rot ${rotation} -> ${outW}x$outH" else "") +
-              (if (fps != inFps) " -> ${fps}fps" else "") + ", ~$expected frames")
+              (if (rotation != 0) " rot ${rotation}" else "") +
+              " -> process ${processW}x$processH, output ${outW}x$outH" +
+              (if (fps != inFps) " @ ${fps}fps" else "") + ", ~$expected frames")
 
         // The lip syncer's audio, taken once for the whole clip, at the OUTPUT rate --
         // window k belongs to output frame k, and a rate-reduced run writes fewer frames
@@ -491,20 +498,24 @@ class VideoSwapper(
                         image.close()
                         val upright = if (rotation == 0) decoded
                                       else NativePipe.rotateBgr(decoded, width, height, rotation)
-                        // Downscale BEFORE anything looks at the frame, so the detector,
-                        // the swap and the paste all work at the smaller size. Resizing at
-                        // encode time instead would shrink the file and save nothing else.
-                        val bgr = if (!capped) upright
+                        // Downscale BEFORE detection and swapping. The NPU processes at
+                        // processW x processH; enlarge only after the swap so the encoded
+                        // file retains the requested/source output dimensions.
+                        val bgr = if (processW == uprightW && processH == uprightH) upright
                                   else NativePipe.resizeBgr(upright, uprightW, uprightH,
-                                                            outW, outH)
-                                      ?: error("resize to ${outW}x$outH failed")
+                                                            processW, processH)
+                                      ?: error("resize to ${processW}x$processH failed")
                         // `swapped` is the OUTPUT frame index: it counts frames written,
                         // so it already accounts for the ones decimation dropped.
-                        val faces = NativePipe.processFrameAt(bgr, outW, outH,
+                        val faces = NativePipe.processFrameAt(bgr, processW, processH,
                                                               if (syncing) swapped else -1)
                         if (faces < 0) error("native: ${NativePipe.lastError()}")
-                        onFrame(bgr, outW, outH)
-                        feedEncoder(encoder, cropBgr(bgr, outW, outH, encW, encH),
+                        onFrame(bgr, processW, processH)
+                        val outputBgr = if (processW == outW && processH == outH) bgr
+                                        else NativePipe.resizeBgr(bgr, processW, processH,
+                                                                  outW, outH)
+                                            ?: error("upscale to ${outW}x$outH failed")
+                        feedEncoder(encoder, cropBgr(outputBgr, outW, outH, encW, encH),
                                     encW, encH, pts - trimStartUs)
                         swapped++
                         onProgress(swapped, expected)
