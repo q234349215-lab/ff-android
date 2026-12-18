@@ -236,7 +236,11 @@ class Pipeline {
   // inherit (or reseed) the live tracker's geometry -- and it is what makes setSource /
   // addSource safe to call while a live pump is configured for tracking.
   std::vector<Face> analyse(const ffcv::Image& frame, bool boxesOnly = false,
-                            bool noTrack = false);
+                            bool noTrack = false, bool skipRecognition = false);
+
+  // True only for the ordinary video-swap path where no stage consumes target identity.
+  // Lets processFrameAt omit ArcFace without affecting reference/assignment/lip selection.
+  bool canSkipRecognition() const;
 
   // The source identity: the largest face of the source image, embedding only.
   // Detector tracking, in FRAMES between real detections. 0 disables it.
