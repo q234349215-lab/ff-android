@@ -724,7 +724,7 @@ ContentVerdict Pipeline::checkContent(const ffcv::Image& frame) {
 // ---------------------------------------------------------------- detection
 
 std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
-                                    bool noTrack) {
+                                    bool noTrack, bool skipRecognition) {
   std::vector<Face> faces;
   const Config& cfg = p_->cfg;
   const int S = cfg.detectorSize;
@@ -988,39 +988,45 @@ std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
               score68, f.detScore);
     }
 
-    // ---- recogniser: warp to 112 on arcface_112_v2, BGR->RGB, /127.5-1
-    const int RS = 112;
-    float tmpl[10];
-    const float* T = ffcv::warpTemplate(0);
-    for (int i = 0; i < 10; ++i) tmpl[i] = T[i] * RS;
-    ffcv::Affine am = ffcv::umeyama(f.landmark5_68, tmpl, 5);
-    double tw2 = nowMs();
-    ffcv::Image rc = ffcv::warpAffine(frame, am, RS, RS, ffcv::BORDER_REPLICATE);
-    msGeomWarp += nowMs() - tw2;
-    tw2 = nowMs();
-    std::vector<float> rin((size_t)3 * RS * RS);
-    for (int y = 0; y < RS; ++y) {
-      const uint8_t* row = rc.row(y);
-      for (int x = 0; x < RS; ++x)
-        for (int c = 0; c < 3; ++c)     // BGR -> RGB is the [:, :, ::-1]
-          rin[(size_t)(2 - c) * RS * RS + (size_t)y * RS + x] = row[x * 3 + c] / 127.5f - 1.0f;
+    // ArcFace is identity-only. The video caller may skip it only when every
+    // identity-based selector is inactive and the swapper weight uses source identity alone.
+    if (!skipRecognition) {
+      // ---- recogniser: warp to 112 on arcface_112_v2, BGR->RGB, /127.5-1
+      const int RS = 112;
+      float tmpl[10];
+      const float* T = ffcv::warpTemplate(0);
+      for (int i = 0; i < 10; ++i) tmpl[i] = T[i] * RS;
+      ffcv::Affine am = ffcv::umeyama(f.landmark5_68, tmpl, 5);
+      double tw2 = nowMs();
+      ffcv::Image rc = ffcv::warpAffine(frame, am, RS, RS, ffcv::BORDER_REPLICATE);
+      msGeomWarp += nowMs() - tw2;
+      tw2 = nowMs();
+      std::vector<float> rin((size_t)3 * RS * RS);
+      for (int y = 0; y < RS; ++y) {
+        const uint8_t* row = rc.row(y);
+        for (int x = 0; x < RS; ++x)
+          for (int c = 0; c < 3; ++c)     // BGR -> RGB is the [:, :, ::-1]
+            rin[(size_t)(2 - c) * RS * RS + (size_t)y * RS + x] = row[x * 3 + c] / 127.5f - 1.0f;
+      }
+      msGeomTensor += nowMs() - tw2;
+      msGeom += nowMs() - t0;
+  
+      t0 = nowMs();
+      std::vector<std::vector<float>> emb;
+      if (!ffnn::execute(p_->n.arc, {"input"}, {rin.data()}, emb)) {
+        err_ = std::string("recogniser: ") + ffnn::lastError();
+        return faces;
+      }
+      msRecognise += nowMs() - t0;
+  
+      std::memcpy(f.embedding, emb[0].data(), sizeof(f.embedding));
+      double nrm = 0;
+      for (int i = 0; i < 512; ++i) nrm += (double)f.embedding[i] * f.embedding[i];
+      nrm = std::sqrt(nrm);
+      for (int i = 0; i < 512; ++i) f.embeddingNorm[i] = (float)(f.embedding[i] / nrm);
+  
+  
     }
-    msGeomTensor += nowMs() - tw2;
-    msGeom += nowMs() - t0;
-
-    t0 = nowMs();
-    std::vector<std::vector<float>> emb;
-    if (!ffnn::execute(p_->n.arc, {"input"}, {rin.data()}, emb)) {
-      err_ = std::string("recogniser: ") + ffnn::lastError();
-      return faces;
-    }
-    msRecognise += nowMs() - t0;
-
-    std::memcpy(f.embedding, emb[0].data(), sizeof(f.embedding));
-    double nrm = 0;
-    for (int i = 0; i < 512; ++i) nrm += (double)f.embedding[i] * f.embedding[i];
-    nrm = std::sqrt(nrm);
-    for (int i = 0; i < 512; ++i) f.embeddingNorm[i] = (float)(f.embedding[i] / nrm);
 
     faces.push_back(f);
     ++facesDone;
@@ -1664,6 +1670,13 @@ void Pipeline::clearReferenceFace() { if (p_) p_->haveReference = false; }
 
 bool Pipeline::hasReferenceFace() const { return p_ && p_->haveReference; }
 
+bool Pipeline::canSkipRecognition() const {
+  if (!p_ || p_->haveReference || p_->assignEnabled ||
+      std::abs(p_->cfg.swapperWeight - 0.5f) > 1e-6f) return false;
+  std::lock_guard<std::mutex> lk(p_->lipMu);
+  return p_->lipRefs.empty();
+}
+
 bool Pipeline::addLipReferenceFaceAt(const ffcv::Image& frame, float x, float y,
                                       float* outBox, int* outIndex) {
   err_.clear();
@@ -2025,12 +2038,19 @@ bool Pipeline::swapAll(ffcv::Image& frame, const std::vector<Face>& faces) {
     // balance_source_embedding (face_swapper/core.py:715). Identity-space, so it is
     // computed once per face and shared by every pixel-boost sub-image.
     float w = 0.35f - 0.70f * cfg.swapperWeight;     // numpy.interp(w, [0,1], [0.35,-0.35])
-    double tn = 0;
-    for (int i = 0; i < 512; ++i) tn += (double)f.embedding[i] * f.embedding[i];
-    tn = std::sqrt(tn);
     std::vector<float> src(512);
-    for (int i = 0; i < 512; ++i)
-      src[i] = srcEmbNorm[i] * (1.f - w) + (float)(f.embedding[i] / tn) * w;
+    if (std::abs(w) <= 1e-6f) {
+      // At the default 0.5 weight the target-identity coefficient is exactly zero.
+      // Do not normalise the intentionally absent embedding (0/0 would produce NaNs).
+      std::copy(srcEmbNorm, srcEmbNorm + 512, src.begin());
+    } else {
+      double tn = 0;
+      for (int i = 0; i < 512; ++i) tn += (double)f.embedding[i] * f.embedding[i];
+      tn = std::sqrt(tn);
+      if (!(tn > 1e-12)) { err_ = "recogniser embedding is empty"; return false; }
+      for (int i = 0; i < 512; ++i)
+        src[i] = srcEmbNorm[i] * (1.f - w) + (float)(f.embedding[i] / tn) * w;
+    }
     msGeom += nowMs() - t0;
 
     ffcv::MatF outCrop(CS, CS, 3);
