@@ -2507,13 +2507,33 @@ class MainActivity : ComponentActivity() {
         val npu = if (d.ok)
             "arch v" + d.arch + ", vtcm " + d.vtcmMb + " MB, soc " + d.soc +
                 ", tier " + d.tier + ", fp16 " + d.fp16
-        else "not measured"
+        else "HTP not measured"
+        // Keep the selected inference runtime visible even when the HTP probe fails.
+        // On Snapdragon devices Auto can fall back to NCNN; that is a valid GPU/CPU
+        // runtime, not an "NPU not measured" failure.
+        val runtime = d.backend.ifBlank {
+            runCatching { ModelPaths.backend(this) }.getOrDefault("unknown")
+        }
+        val runtimeNote = runCatching { NativePipe.runtimeNote() }.getOrDefault("")
+        val runtimeLine = buildString {
+            append("runtime  : ").append(runtime)
+            append(if (forcedBackend.isEmpty()) " (auto)" else " (forced)")
+            if (runtime == ModelPaths.NCNN_TIER) {
+                append("\nncnn unit: ").append(ncnnGpu)
+                append("\nvulkan   : ").append(if (d.gpu) "GPU selected/available" else "CPU path")
+            }
+            if (runtimeNote.isNotBlank()) append("\nengine   : ").append(runtimeNote)
+        }
         // A tier this phone refused, and why. It is the one fact a "models not on this
         // device" report needs and the run log no longer has after a restart.
         val refused = ModelPaths.rejectedTiers(this).sorted().joinToString("; ") {
             it + ": " + (ModelPaths.rejectedReason(this, it) ?: "reason not recorded")
         }
-        val npuLine = if (refused.isEmpty()) npu else "$npu\nrefused   : $refused"
+        val npuLine = buildList {
+            add(npu)
+            add(runtimeLine)
+            if (refused.isNotEmpty()) add("refused   : $refused")
+        }.joinToString("\n")
         val models = modelDir().listFiles()?.map { it.name + "  " + it.length() + " bytes" }
             ?.sorted().orEmpty()
         // Say so when it does not go. The share used to be fire-and-forget, so a device

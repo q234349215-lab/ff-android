@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <utility>
 
 #include "ffnn.h"
 
@@ -40,6 +41,86 @@ static const float kTrackMinScore = 0.85f;
 
 namespace ffpipe {
 namespace {
+
+
+// Small, conservative pyramidal-free Lucas-Kanade tracker for the five alignment points.
+// The caller uses it only between detector refreshes and falls back to full detection if
+// ANY point fails the forward/backward or photometric checks.
+std::vector<uint8_t> grayFrame(const ffcv::Image& frame) {
+  std::vector<uint8_t> gray((size_t)frame.w * frame.h);
+  for (int y = 0; y < frame.h; ++y) {
+    const uint8_t* row = frame.row(y);
+    uint8_t* dst = gray.data() + (size_t)y * frame.w;
+    for (int x = 0; x < frame.w; ++x) {
+      const uint8_t* p = row + (size_t)x * 3;
+      dst[x] = (uint8_t)((29 * p[0] + 150 * p[1] + 77 * p[2] + 128) >> 8);
+    }
+  }
+  return gray;
+}
+
+float sampleGray(const std::vector<uint8_t>& im, int w, int h, float x, float y) {
+  if (x < 1.f || y < 1.f || x >= w - 2.f || y >= h - 2.f) return -1.f;
+  int x0 = (int)std::floor(x), y0 = (int)std::floor(y);
+  float ax = x - x0, ay = y - y0;
+  const uint8_t* a = im.data() + (size_t)y0 * w + x0;
+  float top = a[0] * (1.f - ax) + a[1] * ax;
+  float bot = a[w] * (1.f - ax) + a[w + 1] * ax;
+  return top * (1.f - ay) + bot * ay;
+}
+
+bool lkPoint(const std::vector<uint8_t>& from, const std::vector<uint8_t>& to,
+             int w, int h, float x, float y, float* ox, float* oy, float* residual) {
+  constexpr int R = 4;
+  if (x < R + 2 || y < R + 2 || x >= w - R - 2 || y >= h - R - 2) return false;
+  float u = 0.f, v = 0.f;
+  for (int iter = 0; iter < 5; ++iter) {
+    double gxx = 0, gxy = 0, gyy = 0, bx = 0, by = 0;
+    for (int dy = -R; dy <= R; ++dy) for (int dx = -R; dx <= R; ++dx) {
+      int px = (int)x + dx, py = (int)y + dy;
+      const uint8_t* q = from.data() + (size_t)py * w + px;
+      float gx = 0.5f * ((float)q[1] - q[-1]);
+      float gy = 0.5f * ((float)q[w] - q[-w]);
+      float cur = sampleGray(to, w, h, x + u + dx, y + v + dy);
+      if (cur < 0.f) return false;
+      float err = cur - q[0];
+      gxx += gx * gx; gxy += gx * gy; gyy += gy * gy;
+      bx += gx * err; by += gy * err;
+    }
+    double det = gxx * gyy - gxy * gxy;
+    if (!(det > 1.0e4) || !std::isfinite(det)) return false;
+    float du = (float)((gxy * by - gyy * bx) / det);
+    float dv = (float)((gxy * bx - gxx * by) / det);
+    if (!std::isfinite(du) || !std::isfinite(dv) || std::abs(du) > 4.f || std::abs(dv) > 4.f)
+      return false;
+    u += du; v += dv;
+    if (du * du + dv * dv < 0.0025f) break;
+  }
+  double errSum = 0;
+  for (int dy = -R; dy <= R; ++dy) for (int dx = -R; dx <= R; ++dx) {
+    float cur = sampleGray(to, w, h, x + u + dx, y + v + dy);
+    if (cur < 0.f) return false;
+    float prev = from[(size_t)((int)y + dy) * w + (int)x + dx];
+    errSum += std::abs(cur - prev);
+  }
+  *residual = (float)(errSum / ((2 * R + 1) * (2 * R + 1)));
+  *ox = x + u; *oy = y + v;
+  return *residual < 26.f && std::abs(u) < 12.f && std::abs(v) < 12.f;
+}
+
+bool lkFive(const std::vector<uint8_t>& prev, const std::vector<uint8_t>& curr,
+            int w, int h, const float* src5, float* dst5) {
+  if (prev.size() != curr.size() || prev.size() != (size_t)w * h) return false;
+  for (int i = 0; i < 5; ++i) {
+    float x = src5[2 * i], y = src5[2 * i + 1], nx = 0, ny = 0, err = 0;
+    if (!lkPoint(prev, curr, w, h, x, y, &nx, &ny, &err)) return false;
+    float bx = 0, by = 0, backErr = 0;
+    if (!lkPoint(curr, prev, w, h, nx, ny, &bx, &by, &backErr) ||
+        std::hypot(bx - x, by - y) > 1.5f) return false;
+    dst5[2 * i] = nx; dst5[2 * i + 1] = ny;
+  }
+  return true;
+}
 
 double nowMs() {
   using namespace std::chrono;
@@ -315,7 +396,9 @@ struct Pipeline::Impl {
     float lm68[136]{};
     float lm5[10]{};
     float detScore = 0;
-    void reset() { valid = false; since = 0; }
+    int grayW = 0, grayH = 0;
+    std::vector<uint8_t> prevGray;
+    void reset() { valid = false; since = 0; grayW = grayH = 0; prevGray.clear(); }
   };
   Track track;
   // <0 means "not set by the caller": fall back to FFTRACK so the headless CLI keeps its
@@ -724,7 +807,7 @@ ContentVerdict Pipeline::checkContent(const ffcv::Image& frame) {
 // ---------------------------------------------------------------- detection
 
 std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
-                                    bool noTrack) {
+                                    bool noTrack, bool skipRecognition) {
   std::vector<Face> faces;
   const Config& cfg = p_->cfg;
   const int S = cfg.detectorSize;
@@ -751,8 +834,32 @@ std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
   // image is a different face at a different scale, and carrying its geometry into the
   // next analysis would crop it wrong -- which is exactly the deformed-swap bug this
   // flag exists to stop (a 3rd+ source photo analysed through the 2nd one's tracker box).
-  const bool useTrack = !boxesOnly && !noTrack && trackPeriod > 0 && tr.valid &&
-                        tr.since < trackPeriod;
+  std::vector<uint8_t> frameGray;
+  if (!boxesOnly && !noTrack && trackPeriod > 0) frameGray = grayFrame(frame);
+  bool useTrack = !boxesOnly && !noTrack && trackPeriod > 0 && tr.valid &&
+                  tr.since < trackPeriod;
+  bool useLandmarkFlow = false;
+  float flowLm5[10]{};
+  float flowLm68[136]{};
+  // The five-point optical-flow path is limited to the plain swap chain. Optional stages
+  // that consume dense 68-point geometry retain the original per-frame landmarker.
+  if (useTrack && !cfg.faceEdit && !cfg.faceEnhance && !p_->haveReference &&
+      !p_->assignEnabled && (!hasLipSyncer() || melWindowTotal() == 0) &&
+      tr.grayW == frame.w && tr.grayH == frame.h && !tr.prevGray.empty()) {
+    ++trackFlowAttempt;
+    if (lkFive(tr.prevGray, frameGray, frame.w, frame.h, tr.lm5, flowLm5)) {
+      ++trackFlowOk;
+      ffcv::Affine motion = ffcv::umeyama(tr.lm5, flowLm5, 5);
+      ffcv::transformPoints(tr.lm68, 68, motion, flowLm68);
+      useLandmarkFlow = true;
+    } else {
+      ++trackFlowFail;
+      // A failed point or forward/backward check invalidates the predicted box too.
+      // Re-enter through the detector and full landmark model on this very frame.
+      tr.reset();
+      useTrack = false;
+    }
+  }
 
   if (useTrack) {
     // The landmarker still runs, every frame, on the reconstructed box. ONLY the search
@@ -887,83 +994,93 @@ std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
     // one frame must not move state a video run depends on.
     if (boxesOnly) { faces.push_back(f); continue; }
 
-    // ---- 5 -> 68, then the snapped face angle
-    t0 = nowMs();
-    float lm68_5[136];
-    if (p_->n.fan685) {
-      std::vector<std::vector<float>> o5;
-      if (ffnn::execute(p_->n.fan685, {"input"}, {f.landmark5}, o5) && o5[0].size() >= 136)
-        std::memcpy(lm68_5, o5[0].data(), sizeof(lm68_5));
-      else
-        std::memset(lm68_5, 0, sizeof(lm68_5));
+    if (useLandmarkFlow) {
+      // LK follows the five alignment points; a similarity transform carries the dense
+      // contour forward for tracker bookkeeping. Dense-geometry features are excluded above.
+      std::memcpy(f.landmark68, flowLm68, sizeof(flowLm68));
+      std::memcpy(f.landmark5_68, flowLm5, sizeof(flowLm5));
+      f.lmScore = 0.90f;
     } else {
-      // Without fan_68_5 only the angle is needed, and estimate_face_angle reads points
-      // 0 and 16 -- the outer jaw corners, which track the eye axis. The eye centres give
-      // the same snapped result for every non-rotated face.
-      std::memset(lm68_5, 0, sizeof(lm68_5));
-      lm68_5[0] = f.landmark5[0]; lm68_5[1] = f.landmark5[1];
-      lm68_5[32] = f.landmark5[2]; lm68_5[33] = f.landmark5[3];
+      // ---- 5 -> 68, then the snapped face angle
+      t0 = nowMs();
+      float lm68_5[136];
+      if (p_->n.fan685) {
+        std::vector<std::vector<float>> o5;
+        if (ffnn::execute(p_->n.fan685, {"input"}, {f.landmark5}, o5) && o5[0].size() >= 136)
+          std::memcpy(lm68_5, o5[0].data(), sizeof(lm68_5));
+        else
+          std::memset(lm68_5, 0, sizeof(lm68_5));
+      } else {
+        // Without fan_68_5 only the angle is needed, and estimate_face_angle reads points
+        // 0 and 16 -- the outer jaw corners, which track the eye axis. The eye centres give
+        // the same snapped result for every non-rotated face.
+        std::memset(lm68_5, 0, sizeof(lm68_5));
+        lm68_5[0] = f.landmark5[0]; lm68_5[1] = f.landmark5[1];
+        lm68_5[32] = f.landmark5[2]; lm68_5[33] = f.landmark5[3];
+      }
+      int angle = ffcv::estimateFaceAngle(lm68_5);
+      msGeom += nowMs() - t0;
+  
+      // ---- landmarker: warp to 256, run 2dfan4, soft-argmax back
+      t0 = nowMs();
+      const int MS = 256;
+      float bw = f.box[2] - f.box[0], bh = f.box[3] - f.box[1];
+      float sc2 = 195.0f / std::max(1.0f, std::max(bw, bh));
+      float tx = (MS - (f.box[0] + f.box[2]) * sc2) * 0.5f;
+      float ty = (MS - (f.box[1] + f.box[3]) * sc2) * 0.5f;
+      ffcv::Affine aff;
+      aff(0, 0) = sc2; aff(0, 1) = 0; aff(0, 2) = tx;
+      aff(1, 0) = 0; aff(1, 1) = sc2; aff(1, 2) = ty;
+      ffcv::Image crop = ffcv::warpAffine(frame, aff, MS, MS, ffcv::BORDER_CONSTANT);
+  
+      ffcv::Affine rot = ffcv::getRotationMatrix2D(MS / 2.0, MS / 2.0, angle, 1.0);
+      int rw = MS, rh = MS;
+      if (angle % 180 != 0) { rw = MS; rh = MS; }   // square crop: rotation size is unchanged
+      if (angle != 0) crop = ffcv::warpAffine(crop, rot, rw, rh, ffcv::BORDER_CONSTANT);
+      msGeomWarp += nowMs() - t0;
+  
+      double tt = nowMs();
+      std::vector<float> fin((size_t)3 * MS * MS);
+      for (int y = 0; y < MS; ++y) {
+        const uint8_t* row = crop.row(y);
+        for (int x = 0; x < MS; ++x)
+          for (int c = 0; c < 3; ++c)
+            fin[(size_t)c * MS * MS + (size_t)y * MS + x] = row[x * 3 + c] / 255.0f;
+      }
+      msGeomTensor += nowMs() - tt;
+      msGeom += nowMs() - t0;
+  
+      t0 = nowMs();
+      std::vector<std::vector<float>> hm;
+      if (!ffnn::execute(p_->n.fan, {"input"}, {fin.data()}, hm)) {
+        err_ = std::string("landmarker: ") + ffnn::lastError();
+        return faces;
+      }
+      msLandmark += nowMs() - t0;
+  
+      t0 = nowMs();
+      float xy[136], peak[68];
+      ffcv::decodeHeatmaps(hm[0].data(), 68, 64, 64, xy, peak);
+      for (int k = 0; k < 68; ++k) { xy[2 * k] = xy[2 * k] / 64.f * MS; xy[2 * k + 1] = xy[2 * k + 1] / 64.f * MS; }
+      if (angle != 0) {
+        ffcv::Affine ir = ffcv::invertAffine(rot);
+        float tmp[136]; ffcv::transformPoints(xy, 68, ir, tmp); std::memcpy(xy, tmp, sizeof(xy));
+      }
+      ffcv::Affine ia = ffcv::invertAffine(aff);
+      ffcv::transformPoints(xy, 68, ia, f.landmark68);
+  
+      double meanPeak = 0;
+      for (int k = 0; k < 68; ++k) meanPeak += peak[k];
+      meanPeak /= 68.0;
+      float score68 = (float)std::min(1.0, std::max(0.0, meanPeak / 0.9));  // numpy.interp
+      f.lmScore = score68;
+      if (score68 > cfg.landmarkerScore)
+        ffcv::toLandmark5(f.landmark68, f.landmark5_68);
+      else
+        std::memcpy(f.landmark5_68, f.landmark5, sizeof(f.landmark5_68));
+  
+  
     }
-    int angle = ffcv::estimateFaceAngle(lm68_5);
-    msGeom += nowMs() - t0;
-
-    // ---- landmarker: warp to 256, run 2dfan4, soft-argmax back
-    t0 = nowMs();
-    const int MS = 256;
-    float bw = f.box[2] - f.box[0], bh = f.box[3] - f.box[1];
-    float sc2 = 195.0f / std::max(1.0f, std::max(bw, bh));
-    float tx = (MS - (f.box[0] + f.box[2]) * sc2) * 0.5f;
-    float ty = (MS - (f.box[1] + f.box[3]) * sc2) * 0.5f;
-    ffcv::Affine aff;
-    aff(0, 0) = sc2; aff(0, 1) = 0; aff(0, 2) = tx;
-    aff(1, 0) = 0; aff(1, 1) = sc2; aff(1, 2) = ty;
-    ffcv::Image crop = ffcv::warpAffine(frame, aff, MS, MS, ffcv::BORDER_CONSTANT);
-
-    ffcv::Affine rot = ffcv::getRotationMatrix2D(MS / 2.0, MS / 2.0, angle, 1.0);
-    int rw = MS, rh = MS;
-    if (angle % 180 != 0) { rw = MS; rh = MS; }   // square crop: rotation size is unchanged
-    if (angle != 0) crop = ffcv::warpAffine(crop, rot, rw, rh, ffcv::BORDER_CONSTANT);
-    msGeomWarp += nowMs() - t0;
-
-    double tt = nowMs();
-    std::vector<float> fin((size_t)3 * MS * MS);
-    for (int y = 0; y < MS; ++y) {
-      const uint8_t* row = crop.row(y);
-      for (int x = 0; x < MS; ++x)
-        for (int c = 0; c < 3; ++c)
-          fin[(size_t)c * MS * MS + (size_t)y * MS + x] = row[x * 3 + c] / 255.0f;
-    }
-    msGeomTensor += nowMs() - tt;
-    msGeom += nowMs() - t0;
-
-    t0 = nowMs();
-    std::vector<std::vector<float>> hm;
-    if (!ffnn::execute(p_->n.fan, {"input"}, {fin.data()}, hm)) {
-      err_ = std::string("landmarker: ") + ffnn::lastError();
-      return faces;
-    }
-    msLandmark += nowMs() - t0;
-
-    t0 = nowMs();
-    float xy[136], peak[68];
-    ffcv::decodeHeatmaps(hm[0].data(), 68, 64, 64, xy, peak);
-    for (int k = 0; k < 68; ++k) { xy[2 * k] = xy[2 * k] / 64.f * MS; xy[2 * k + 1] = xy[2 * k + 1] / 64.f * MS; }
-    if (angle != 0) {
-      ffcv::Affine ir = ffcv::invertAffine(rot);
-      float tmp[136]; ffcv::transformPoints(xy, 68, ir, tmp); std::memcpy(xy, tmp, sizeof(xy));
-    }
-    ffcv::Affine ia = ffcv::invertAffine(aff);
-    ffcv::transformPoints(xy, 68, ia, f.landmark68);
-
-    double meanPeak = 0;
-    for (int k = 0; k < 68; ++k) meanPeak += peak[k];
-    meanPeak /= 68.0;
-    float score68 = (float)std::min(1.0, std::max(0.0, meanPeak / 0.9));  // numpy.interp
-    f.lmScore = score68;
-    if (score68 > cfg.landmarkerScore)
-      ffcv::toLandmark5(f.landmark68, f.landmark5_68);
-    else
-      std::memcpy(f.landmark5_68, f.landmark5, sizeof(f.landmark5_68));
 
     // FFTRACKDBG reports what a tracked box would have to reproduce. The landmarker crops
     // at 195/max(bw,bh), so a synthesized box that is systematically larger or smaller than
@@ -985,42 +1102,48 @@ std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
               (f.box[2] - f.box[0]) / lw, (f.box[3] - f.box[1]) / lh,
               ((f.box[0] + f.box[2]) * 0.5f - (bx0 + bx1) * 0.5f) / lw,
               ((f.box[1] + f.box[3]) * 0.5f - (by0 + by1) * 0.5f) / lh,
-              score68, f.detScore);
+              f.lmScore, f.detScore);
     }
 
-    // ---- recogniser: warp to 112 on arcface_112_v2, BGR->RGB, /127.5-1
-    const int RS = 112;
-    float tmpl[10];
-    const float* T = ffcv::warpTemplate(0);
-    for (int i = 0; i < 10; ++i) tmpl[i] = T[i] * RS;
-    ffcv::Affine am = ffcv::umeyama(f.landmark5_68, tmpl, 5);
-    double tw2 = nowMs();
-    ffcv::Image rc = ffcv::warpAffine(frame, am, RS, RS, ffcv::BORDER_REPLICATE);
-    msGeomWarp += nowMs() - tw2;
-    tw2 = nowMs();
-    std::vector<float> rin((size_t)3 * RS * RS);
-    for (int y = 0; y < RS; ++y) {
-      const uint8_t* row = rc.row(y);
-      for (int x = 0; x < RS; ++x)
-        for (int c = 0; c < 3; ++c)     // BGR -> RGB is the [:, :, ::-1]
-          rin[(size_t)(2 - c) * RS * RS + (size_t)y * RS + x] = row[x * 3 + c] / 127.5f - 1.0f;
+    // ArcFace is identity-only. The video caller may skip it only when every
+    // identity-based selector is inactive and the swapper weight uses source identity alone.
+    if (!skipRecognition) {
+      // ---- recogniser: warp to 112 on arcface_112_v2, BGR->RGB, /127.5-1
+      const int RS = 112;
+      float tmpl[10];
+      const float* T = ffcv::warpTemplate(0);
+      for (int i = 0; i < 10; ++i) tmpl[i] = T[i] * RS;
+      ffcv::Affine am = ffcv::umeyama(f.landmark5_68, tmpl, 5);
+      double tw2 = nowMs();
+      ffcv::Image rc = ffcv::warpAffine(frame, am, RS, RS, ffcv::BORDER_REPLICATE);
+      msGeomWarp += nowMs() - tw2;
+      tw2 = nowMs();
+      std::vector<float> rin((size_t)3 * RS * RS);
+      for (int y = 0; y < RS; ++y) {
+        const uint8_t* row = rc.row(y);
+        for (int x = 0; x < RS; ++x)
+          for (int c = 0; c < 3; ++c)     // BGR -> RGB is the [:, :, ::-1]
+            rin[(size_t)(2 - c) * RS * RS + (size_t)y * RS + x] = row[x * 3 + c] / 127.5f - 1.0f;
+      }
+      msGeomTensor += nowMs() - tw2;
+      msGeom += nowMs() - t0;
+  
+      t0 = nowMs();
+      std::vector<std::vector<float>> emb;
+      if (!ffnn::execute(p_->n.arc, {"input"}, {rin.data()}, emb)) {
+        err_ = std::string("recogniser: ") + ffnn::lastError();
+        return faces;
+      }
+      msRecognise += nowMs() - t0;
+  
+      std::memcpy(f.embedding, emb[0].data(), sizeof(f.embedding));
+      double nrm = 0;
+      for (int i = 0; i < 512; ++i) nrm += (double)f.embedding[i] * f.embedding[i];
+      nrm = std::sqrt(nrm);
+      for (int i = 0; i < 512; ++i) f.embeddingNorm[i] = (float)(f.embedding[i] / nrm);
+  
+  
     }
-    msGeomTensor += nowMs() - tw2;
-    msGeom += nowMs() - t0;
-
-    t0 = nowMs();
-    std::vector<std::vector<float>> emb;
-    if (!ffnn::execute(p_->n.arc, {"input"}, {rin.data()}, emb)) {
-      err_ = std::string("recogniser: ") + ffnn::lastError();
-      return faces;
-    }
-    msRecognise += nowMs() - t0;
-
-    std::memcpy(f.embedding, emb[0].data(), sizeof(f.embedding));
-    double nrm = 0;
-    for (int i = 0; i < 512; ++i) nrm += (double)f.embedding[i] * f.embedding[i];
-    nrm = std::sqrt(nrm);
-    for (int i = 0; i < 512; ++i) f.embeddingNorm[i] = (float)(f.embedding[i] / nrm);
 
     faces.push_back(f);
     ++facesDone;
@@ -1065,6 +1188,12 @@ std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
     } else {
       tr.reset();
     }
+  }
+
+  if (tr.valid && !frameGray.empty()) {
+    tr.prevGray = std::move(frameGray);
+    tr.grayW = frame.w;
+    tr.grayH = frame.h;
   }
 
   // Not a processed frame: boxesOnly answers a UI question and must not appear in the
@@ -1664,6 +1793,13 @@ void Pipeline::clearReferenceFace() { if (p_) p_->haveReference = false; }
 
 bool Pipeline::hasReferenceFace() const { return p_ && p_->haveReference; }
 
+bool Pipeline::canSkipRecognition() const {
+  if (!p_ || p_->haveReference || p_->assignEnabled ||
+      std::abs(p_->cfg.swapperWeight - 0.5f) > 1e-6f) return false;
+  std::lock_guard<std::mutex> lk(p_->lipMu);
+  return p_->lipRefs.empty();
+}
+
 bool Pipeline::addLipReferenceFaceAt(const ffcv::Image& frame, float x, float y,
                                       float* outBox, int* outIndex) {
   err_.clear();
@@ -1757,6 +1893,7 @@ void Pipeline::resetStats() {
   msEdit = msEditCpu = 0;
   msLipCrop = msLipMask = msLipPrep = msLipPaste = 0;
   msGeomDetPrep = msGeomWarp = msGeomTensor = msGeomMask = msGeomPaste = 0;
+  trackFlowAttempt = trackFlowOk = trackFlowFail = 0;
   framesDone = facesDone = 0;
 }
 
@@ -2025,12 +2162,19 @@ bool Pipeline::swapAll(ffcv::Image& frame, const std::vector<Face>& faces) {
     // balance_source_embedding (face_swapper/core.py:715). Identity-space, so it is
     // computed once per face and shared by every pixel-boost sub-image.
     float w = 0.35f - 0.70f * cfg.swapperWeight;     // numpy.interp(w, [0,1], [0.35,-0.35])
-    double tn = 0;
-    for (int i = 0; i < 512; ++i) tn += (double)f.embedding[i] * f.embedding[i];
-    tn = std::sqrt(tn);
     std::vector<float> src(512);
-    for (int i = 0; i < 512; ++i)
-      src[i] = srcEmbNorm[i] * (1.f - w) + (float)(f.embedding[i] / tn) * w;
+    if (std::abs(w) <= 1e-6f) {
+      // At the default 0.5 weight the target-identity coefficient is exactly zero.
+      // Do not normalise the intentionally absent embedding (0/0 would produce NaNs).
+      std::copy(srcEmbNorm, srcEmbNorm + 512, src.begin());
+    } else {
+      double tn = 0;
+      for (int i = 0; i < 512; ++i) tn += (double)f.embedding[i] * f.embedding[i];
+      tn = std::sqrt(tn);
+      if (!(tn > 1e-12)) { err_ = "recogniser embedding is empty"; return false; }
+      for (int i = 0; i < 512; ++i)
+        src[i] = srcEmbNorm[i] * (1.f - w) + (float)(f.embedding[i] / tn) * w;
+    }
     msGeom += nowMs() - t0;
 
     ffcv::MatF outCrop(CS, CS, 3);

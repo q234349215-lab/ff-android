@@ -1116,7 +1116,8 @@ Java_com_facefusion_mobile_NativePipe_processFrameAt(JNIEnv* env, jclass, jbyteA
   if (!g_pipe) { g_err = "pipeline not initialised"; return -1; }
   ffcv::Image img(w, h, 3);
   env->GetByteArrayRegion(jBgr, 0, (jsize)img.data.size(), (jbyte*)img.data.data());
-  auto faces = g_pipe->analyse(img);
+  const bool skipRecognition = g_pipe->canSkipRecognition();
+  auto faces = g_pipe->analyse(img, /*boxesOnly=*/false, /*noTrack=*/false, skipRecognition);
   if (!faces.empty()) {
     if (!g_pipe->swapAll(img, faces)) { g_err = g_pipe->error(); return -1; }
     // The editor before the lip syncer and the enhancer, which then work on the edited face.
@@ -1154,7 +1155,8 @@ Java_com_facefusion_mobile_NativePipe_stageMillis(JNIEnv* env, jclass) {
                 "ms/frame over %d: detect %.2f landmark %.2f recognise %.2f swap %.2f "
                 "enhance %.2f lipsync-graph %.2f edit %.2f (cpu %.2f) geometry %.2f "
                 "[lip crop %.2f mask %.2f prep %.2f paste %.2f] "
-                "[geom detprep %.2f warp %.2f tensor %.2f mask %.2f paste %.2f]",
+                "[geom detprep %.2f warp %.2f tensor %.2f mask %.2f paste %.2f] "
+                "[LK %d/%d ok, %d fallback]",
                 g_pipe->framesDone, g_pipe->msDetect / n, g_pipe->msLandmark / n,
                 g_pipe->msRecognise / n, g_pipe->msSwap / n, g_pipe->msEnhance / n,
                 g_pipe->msLipSync / n, g_pipe->msEdit / n, g_pipe->msEditCpu / n,
@@ -1163,7 +1165,8 @@ Java_com_facefusion_mobile_NativePipe_stageMillis(JNIEnv* env, jclass) {
                 g_pipe->msLipPrep / n, g_pipe->msLipPaste / n,
                 g_pipe->msGeomDetPrep / n, g_pipe->msGeomWarp / n,
                 g_pipe->msGeomTensor / n, g_pipe->msGeomMask / n,
-                g_pipe->msGeomPaste / n);
+                g_pipe->msGeomPaste / n,
+                g_pipe->trackFlowOk, g_pipe->trackFlowAttempt, g_pipe->trackFlowFail);
   return env->NewStringUTF(buf);
 }
 
