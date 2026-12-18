@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - fix/runtime-diagnostic-report
+      - perf/process-720-output-native-ci
     paths:
       - "work/android/**"
       - ".github/workflows/android-ncnn-apk.yml"
