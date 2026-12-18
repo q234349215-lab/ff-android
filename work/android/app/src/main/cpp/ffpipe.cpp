@@ -846,11 +846,14 @@ std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
   if (useTrack && !cfg.faceEdit && !cfg.faceEnhance && !p_->haveReference &&
       !p_->assignEnabled && (!hasLipSyncer() || melWindowTotal() == 0) &&
       tr.grayW == frame.w && tr.grayH == frame.h && !tr.prevGray.empty()) {
+    ++trackFlowAttempt;
     if (lkFive(tr.prevGray, frameGray, frame.w, frame.h, tr.lm5, flowLm5)) {
+      ++trackFlowOk;
       ffcv::Affine motion = ffcv::umeyama(tr.lm5, flowLm5, 5);
       ffcv::transformPoints(tr.lm68, 68, motion, flowLm68);
       useLandmarkFlow = true;
     } else {
+      ++trackFlowFail;
       // A failed point or forward/backward check invalidates the predicted box too.
       // Re-enter through the detector and full landmark model on this very frame.
       tr.reset();
@@ -1890,6 +1893,7 @@ void Pipeline::resetStats() {
   msEdit = msEditCpu = 0;
   msLipCrop = msLipMask = msLipPrep = msLipPaste = 0;
   msGeomDetPrep = msGeomWarp = msGeomTensor = msGeomMask = msGeomPaste = 0;
+  trackFlowAttempt = trackFlowOk = trackFlowFail = 0;
   framesDone = facesDone = 0;
 }
 
