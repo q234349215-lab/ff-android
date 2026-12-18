@@ -1099,7 +1099,7 @@ std::vector<Face> Pipeline::analyse(const ffcv::Image& frame, bool boxesOnly,
               (f.box[2] - f.box[0]) / lw, (f.box[3] - f.box[1]) / lh,
               ((f.box[0] + f.box[2]) * 0.5f - (bx0 + bx1) * 0.5f) / lw,
               ((f.box[1] + f.box[3]) * 0.5f - (by0 + by1) * 0.5f) / lh,
-              score68, f.detScore);
+              f.lmScore, f.detScore);
     }
 
     // ArcFace is identity-only. The video caller may skip it only when every
