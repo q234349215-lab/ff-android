@@ -1116,7 +1116,8 @@ Java_com_facefusion_mobile_NativePipe_processFrameAt(JNIEnv* env, jclass, jbyteA
   if (!g_pipe) { g_err = "pipeline not initialised"; return -1; }
   ffcv::Image img(w, h, 3);
   env->GetByteArrayRegion(jBgr, 0, (jsize)img.data.size(), (jbyte*)img.data.data());
-  auto faces = g_pipe->analyse(img);
+  const bool skipRecognition = g_pipe->canSkipRecognition();
+  auto faces = g_pipe->analyse(img, /*boxesOnly=*/false, /*noTrack=*/false, skipRecognition);
   if (!faces.empty()) {
     if (!g_pipe->swapAll(img, faces)) { g_err = g_pipe->error(); return -1; }
     // The editor before the lip syncer and the enhancer, which then work on the edited face.
